@@ -4,6 +4,7 @@ import { getAllPosts, clearPostsCache } from "@/lib/server/posts";
 import { supabaseAdmin } from "@/lib/supabase";
 import { slugify } from "@/lib/slugify";
 import { revalidatePath } from "next/cache";
+import { getSiteUrl } from "@/lib/site";
 
 export const dynamic = "force-dynamic";
 
@@ -211,7 +212,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 12. Trả về kết quả
-    const baseUrl = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://mynghedongphong.vn";
+    const baseUrl = getSiteUrl();
     const fullPostUrl = `${baseUrl}/bai-viet/${postSlug}`;
 
     return NextResponse.json({

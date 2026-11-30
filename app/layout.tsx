@@ -16,8 +16,10 @@ const beVietnam = Be_Vietnam_Pro({
   display: "swap",
 });
 
+import { getSiteUrl } from "@/lib/site";
+
 export const metadata: Metadata = {
-  metadataBase: new URL("https://mynghedongphong.vn"),
+  metadataBase: new URL(getSiteUrl()),
   title: "Mỹ Nghệ Đông Phong",
   description:
     "Chuyên chế tác mộc thủ công từ các loại gỗ quý tự nhiên: Tử Đàn, Sưa, Nu Bách Xanh, Huyết Long, Mun Sừng. Tư vấn Zalo và hotline trực tiếp.",

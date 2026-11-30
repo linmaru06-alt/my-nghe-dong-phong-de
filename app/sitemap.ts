@@ -1,8 +1,9 @@
 import { MetadataRoute } from "next";
 import { getPublishedProducts } from "@/lib/server/products";
 import { getPublishedPosts } from "@/lib/server/posts";
+import { getSiteUrl } from "@/lib/site";
 
-const BASE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://mynghedongphong.vn";
+const BASE_URL = getSiteUrl();
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const [products, posts] = await Promise.all([

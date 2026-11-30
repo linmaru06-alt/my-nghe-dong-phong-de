@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAllProducts } from "@/lib/server/products";
 import { getAllPosts } from "@/lib/server/posts";
+import { getSiteUrl } from "@/lib/site";
 
 export const dynamic = "force-dynamic";
 
@@ -59,7 +60,7 @@ export async function GET(request: NextRequest) {
     const selected = eligibleProducts[Math.floor(Math.random() * eligibleProducts.length)];
 
     // 6. Xử lý đường dẫn ảnh đầu tiên và link sản phẩm đầy đủ
-    const baseUrl = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://mynghedongphong.vn";
+    const baseUrl = getSiteUrl();
     const rawFirstImage = selected.images?.[0] || "";
     let fullImageUrl = "";
     if (rawFirstImage) {

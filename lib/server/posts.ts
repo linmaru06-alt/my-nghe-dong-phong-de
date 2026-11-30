@@ -44,6 +44,10 @@ let memoryPostsCache: PostsCache | null = null;
 const CACHE_TTL_MS = 5000; // 5s TTL
 const TMP_POSTS_FILE = path.join(require("os").tmpdir(), "dongphong_posts.json");
 
+export function clearPostsCache(): void {
+  memoryPostsCache = null;
+}
+
 /**
  * Đọc danh sách tất cả bài viết trực tiếp từ Cloudinary / data/posts.json / bộ nhớ /tmp trên Vercel
  */

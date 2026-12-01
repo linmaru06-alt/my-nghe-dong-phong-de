@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAllProducts, type Product } from "@/lib/server/products";
-import { getAllPosts, clearPostsCache } from "@/lib/server/posts";
-import { supabaseAdmin } from "@/lib/supabase";
+import { getAllPosts, saveSinglePostToSupabase, type Post } from "@/lib/server/posts";
 import { slugify } from "@/lib/slugify";
-import { revalidatePath } from "next/cache";
 import { getSiteUrl } from "@/lib/site";
 
 export const dynamic = "force-dynamic";
@@ -158,60 +156,28 @@ export async function POST(request: NextRequest) {
 
     const finalStatus = status === "draft" ? "draft" : "published";
 
-    // 9. ID bài viết
-    const id = "n8n-" + Date.now();
-
-    // 10. Ghi trực tiếp vào Supabase (bảng posts), không ghi vào file data/posts.json
-    const payload = {
+    // 9. Tạo đối tượng bài viết đúng chuẩn của trang Admin
+    const id = `post-${Date.now()}`;
+    const newPost: Post = {
       id,
-      title: title.trim(),
       slug: postSlug,
-      excerpt: excerpt ? excerpt.trim() : null,
-      content: formattedContent,
-      thumbnail: thumbnail || null,
+      title: title.trim(),
       category: category.trim(),
-      read_time: readingTime,
-      featured: false,
-      status: finalStatus,
-      published_at: vnToday,
-      related_products: relatedProducts,
+      excerpt: excerpt ? excerpt.trim() : "",
+      content: formattedContent,
+      thumbnail,
+      relatedProducts,
       tags: finalTags,
+      status: finalStatus,
+      publishedAt: vnToday,
+      readingTime,
     };
 
-    const { error: supaErr } = await supabaseAdmin.from("posts").upsert([payload], { onConflict: "id" });
+    // 10. Ghi thẳng vào Supabase (bảng posts) qua hàm lưu bài dùng chung với Admin,
+    // không ghi vào data/posts.json và tự động làm mới cache Blog
+    await saveSinglePostToSupabase(newPost);
 
-    if (supaErr) {
-      console.warn("[API /api/automation/posts] CSDL thiếu cột mở rộng, kích hoạt Fallback lưu cơ bản:", supaErr.message);
-      const fallbackPayload = {
-        id,
-        title: title.trim(),
-        slug: postSlug,
-        excerpt: excerpt ? excerpt.trim() : null,
-        content: formattedContent,
-        thumbnail: thumbnail || null,
-        category: category.trim(),
-        read_time: readingTime,
-        featured: false,
-        status: finalStatus,
-      };
-      const { error: fbErr } = await supabaseAdmin.from("posts").upsert([fallbackPayload], { onConflict: "id" });
-      if (fbErr) {
-        throw new Error(`Lỗi ghi vào Supabase: ${fbErr.message}`);
-      }
-    }
-
-    // 11. Làm mới cache để bài viết xuất hiện ngay trên Blog
-    clearPostsCache();
-    try {
-      revalidatePath("/");
-      revalidatePath("/bai-viet");
-      revalidatePath(`/bai-viet/${postSlug}`);
-      revalidatePath("/admin/bai-viet");
-    } catch (revErr) {
-      console.warn("[API /api/automation/posts] Cảnh báo revalidate path:", revErr);
-    }
-
-    // 12. Trả về kết quả
+    // 11. Trả về kết quả
     const baseUrl = getSiteUrl();
     const fullPostUrl = `${baseUrl}/bai-viet/${postSlug}`;
 
@@ -221,7 +187,7 @@ export async function POST(request: NextRequest) {
       slug: postSlug,
       url: fullPostUrl,
       postUrl: fullPostUrl,
-      title: title.trim(),
+      title: newPost.title,
       status: finalStatus,
       publishedAt: vnToday,
     });

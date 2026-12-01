@@ -178,15 +178,51 @@ export async function getPostBySlug(rawSlug: string): Promise<Post | undefined> 
 }
 
 /**
- * Lưu danh sách bài viết vào data/posts.json (hoặc /tmp trên Vercel) và xóa cache trang công khai
+ * Chuẩn hóa đối tượng Post sang đúng các cột thật sự tồn tại trong bảng `posts` trên Supabase:
+ * id, title, slug, excerpt, content, thumbnail, category, read_time, status, published_at, related_products.
+ * (Không gửi `featured` hay `tags` vì bảng `posts` trên Supabase không có 2 cột này.)
  */
-export async function savePosts(posts: Post[]): Promise<{ success: boolean; total: number }> {
-  memoryPostsCache = null;
+function mapPostToSupabaseRow(b: Post) {
+  return {
+    id: b.id,
+    title: b.title,
+    slug: b.slug,
+    excerpt: b.excerpt || null,
+    content: b.content || "",
+    thumbnail: b.thumbnail || null,
+    category: b.category,
+    read_time: b.readingTime || 5,
+    status: b.status || "published",
+    published_at: b.publishedAt || new Date().toISOString().split("T")[0],
+    related_products: Array.isArray(b.relatedProducts) ? b.relatedProducts : [],
+  };
+}
 
-  // 1. Đồng bộ lên Supabase Database (Ưu tiên cao nhất)
-  if (isSupabaseConfigured) {
-    try {
-      const fullPayload = posts.map((b) => ({
+/**
+ * Ghi/cập nhật danh sách bài viết lên Supabase Database theo đúng schema thực tế của bảng `posts`.
+ */
+async function upsertPostsToSupabase(posts: Post[]): Promise<void> {
+  if (!isSupabaseConfigured || posts.length === 0) return;
+
+  const fullPayload = posts.map(mapPostToSupabaseRow);
+  const { error: supaErr } = await supabaseAdmin
+    .from("posts")
+    .upsert(fullPayload, { onConflict: "id" });
+
+  if (supaErr) {
+    // Nếu CSDL cũ thiếu cột published_at hoặc related_products
+    if (
+      supaErr.code === "PGRST204" ||
+      (supaErr.message &&
+        (supaErr.message.includes("published_at") ||
+          supaErr.message.includes("related_products") ||
+          supaErr.message.includes("column")))
+    ) {
+      console.warn(
+        "[Posts Server Layer] Supabase thiếu cột mở rộng, kích hoạt Fallback lưu cấu trúc chuẩn:",
+        supaErr.message
+      );
+      const fallbackPayload = posts.map((b) => ({
         id: b.id,
         title: b.title,
         slug: b.slug,
@@ -195,52 +231,58 @@ export async function savePosts(posts: Post[]): Promise<{ success: boolean; tota
         thumbnail: b.thumbnail || null,
         category: b.category,
         read_time: b.readingTime || 5,
-        featured: b.featured ?? false,
         status: b.status || "published",
-        published_at: b.publishedAt || new Date().toISOString().split("T")[0],
-        related_products: b.relatedProducts || [],
-        tags: b.tags || [],
       }));
-
-      const { error: supaErr } = await supabaseAdmin.from("posts").upsert(fullPayload, { onConflict: "id" });
-
-      if (supaErr) {
-        // Nếu lỗi PGRST204 do thiếu cột published_at, related_products hoặc tags trong CSDL cũ
-        if (
-          supaErr.code === "PGRST204" ||
-          (supaErr.message && (supaErr.message.includes("published_at") || supaErr.message.includes("related_products") || supaErr.message.includes("tags") || supaErr.message.includes("column")))
-        ) {
-          console.warn("[Posts Server Layer] Supabase thiếu cột mở rộng, kích hoạt Fallback lưu cấu trúc chuẩn:", supaErr.message);
-          const fallbackPayload = posts.map((b) => ({
-            id: b.id,
-            title: b.title,
-            slug: b.slug,
-            excerpt: b.excerpt || null,
-            content: b.content || "",
-            thumbnail: b.thumbnail || null,
-            category: b.category,
-            read_time: b.readingTime || 5,
-            featured: b.featured ?? false,
-            status: b.status || "published",
-          }));
-          const { error: fallbackErr } = await supabaseAdmin.from("posts").upsert(fallbackPayload, { onConflict: "id" });
-          if (fallbackErr) {
-            console.error("[Posts Server Layer] Lỗi Supabase Fallback:", fallbackErr);
-            throw new Error(`Lỗi đồng bộ Supabase: ${fallbackErr.message}`);
-          } else {
-            console.log("[Posts Server Layer] ✅ Đã lưu thành công vào Supabase qua cơ chế Fallback an toàn");
-          }
-        } else {
-          console.error("[Posts Server Layer] Lỗi Supabase:", supaErr);
-          throw new Error(`Lỗi đồng bộ Supabase: ${supaErr.message}`);
-        }
-      } else {
-        console.log("[Posts Server Layer] ✅ Đã đồng bộ lên Supabase Database thành công (Full Payload)");
+      const { error: fallbackErr } = await supabaseAdmin
+        .from("posts")
+        .upsert(fallbackPayload, { onConflict: "id" });
+      if (fallbackErr) {
+        console.error("[Posts Server Layer] Lỗi Supabase Fallback:", fallbackErr);
+        throw new Error(`Lỗi đồng bộ Supabase: ${fallbackErr.message}`);
       }
-    } catch (supaCatchErr: any) {
-      console.error("[Posts Server Layer] Ngoại lệ Supabase:", supaCatchErr.message);
-      throw supaCatchErr;
+      console.log("[Posts Server Layer] ✅ Đã lưu thành công vào Supabase qua cơ chế Fallback an toàn");
+    } else {
+      console.error("[Posts Server Layer] Lỗi Supabase:", supaErr);
+      throw new Error(`Lỗi đồng bộ Supabase: ${supaErr.message}`);
     }
+  } else {
+    console.log("[Posts Server Layer] ✅ Đã đồng bộ lên Supabase Database thành công (Full Payload)");
+  }
+}
+
+/**
+ * Lưu một bài viết mới thẳng lên Supabase (không ghi vào data/posts.json) và làm mới cache Blog.
+ * Dùng chung cơ chế lưu Supabase với trang Admin.
+ */
+export async function saveSinglePostToSupabase(post: Post): Promise<void> {
+  memoryPostsCache = null;
+
+  if (!isSupabaseConfigured) {
+    throw new Error("Chưa cấu hình Supabase (NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY).");
+  }
+
+  await upsertPostsToSupabase([post]);
+
+  try {
+    revalidatePath("/");
+    revalidatePath("/bai-viet");
+    revalidatePath("/bai-viet/[slug]", "page");
+    revalidatePath(`/bai-viet/${post.slug}`);
+    revalidatePath("/admin/bai-viet");
+  } catch (err) {
+    console.warn("[Posts Server Layer] Không thể revalidate path:", err);
+  }
+}
+
+/**
+ * Lưu danh sách bài viết vào Supabase + Cloudinary + data/posts.json (hoặc /tmp trên Vercel) và xóa cache trang công khai
+ */
+export async function savePosts(posts: Post[]): Promise<{ success: boolean; total: number }> {
+  memoryPostsCache = null;
+
+  // 1. Đồng bộ lên Supabase Database (Ưu tiên cao nhất)
+  if (isSupabaseConfigured) {
+    await upsertPostsToSupabase(posts);
   }
 
   // 2. Nếu có Cloudinary, đồng bộ thẳng lên Cloudinary Raw Storage đám mây

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import BlogDetailClient from "./BlogDetailClient";
-import { getAllPosts, getPostBySlug } from "@/lib/server/posts";
+import { getAllPosts, getLatestPosts, getPostBySlug } from "@/lib/server/posts";
 import { extractTagsFromContent } from "@/lib/utils/tags";
 
 export const dynamicParams = true;
@@ -65,7 +65,10 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 }
 
 export default async function BlogDetailPage({ params }: PageProps) {
-  const post = await getPostBySlug(params.slug);
+  const [post, latestPosts] = await Promise.all([
+    getPostBySlug(params.slug),
+    getLatestPosts(6),
+  ]);
 
   if (!post) {
     notFound();
@@ -147,7 +150,7 @@ export default async function BlogDetailPage({ params }: PageProps) {
           dangerouslySetInnerHTML={{ __html: JSON.stringify(s) }}
         />
       ))}
-      <BlogDetailClient post={post} />
+      <BlogDetailClient post={post} recentPosts={latestPosts} />
     </main>
   );
 }

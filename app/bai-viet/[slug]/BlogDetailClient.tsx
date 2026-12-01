@@ -14,9 +14,10 @@ import type { Post } from "@/lib/server/posts";
 export interface BlogDetailClientProps {
   post?: any;
   slug?: string;
+  recentPosts?: Post[];
 }
 
-export default function BlogDetailClient({ post: propPost, slug }: BlogDetailClientProps) {
+export default function BlogDetailClient({ post: propPost, slug, recentPosts: propRecentPosts }: BlogDetailClientProps) {
   const post =
     propPost ||
     (slug
@@ -33,14 +34,17 @@ export default function BlogDetailClient({ post: propPost, slug }: BlogDetailCli
     return productsData.filter((p) => post.relatedProducts.includes(p.id));
   }, [post?.relatedProducts]);
 
-  // Recent posts
+  // Recent posts (ưu tiên lấy từ Supabase qua props, fallback về postsData chỉ khi chưa truyền props)
   const recentPosts = useMemo(() => {
     if (!post) return [];
-    return [...(postsData as unknown as Post[])]
+    const source = Array.isArray(propRecentPosts)
+      ? propRecentPosts
+      : (postsData as unknown as Post[]);
+    return [...source]
       .sort((a, b) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime())
       .filter((p) => p.id !== post.id)
       .slice(0, 5);
-  }, [post]);
+  }, [post, propRecentPosts]);
 
   // Hashtags / Từ khóa thực thể
   const tags = useMemo(() => {

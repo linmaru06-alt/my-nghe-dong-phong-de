@@ -36,5 +36,8 @@ export const supabaseAdmin = createClient(
       persistSession: false,
       autoRefreshToken: false,
     },
+    global: {
+      fetch: (url, opt = {}) => fetch(url, { ...opt, cache: "no-store" }),
+    },
   }
 );

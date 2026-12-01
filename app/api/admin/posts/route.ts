@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
-import { getAllPosts, savePosts } from "@/lib/server/posts";
+import { getAllPosts, savePosts, saveSinglePostFromAdmin } from "@/lib/server/posts";
 
-// GET /api/admin/posts - Lấy danh sách bài viết trực tiếp từ Server Data Layer
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
+
+// GET /api/admin/posts - Lấy danh sách bài viết trực tiếp từ Server Data Layer (Supabase)
 export async function GET() {
   try {
     const posts = await getAllPosts();
@@ -9,21 +12,29 @@ export async function GET() {
   } catch (error: any) {
     console.error("[API /api/admin/posts GET] Lỗi đọc bài viết:", error);
     return NextResponse.json(
-      { success: false, error: "Không thể đọc dữ liệu bài viết từ đĩa" },
+      { success: false, error: "Không thể đọc dữ liệu bài viết từ máy chủ" },
       { status: 500 }
     );
   }
 }
 
-// POST /api/admin/posts - Lưu & ghi đè danh sách bài viết và revalidate trang chủ & blog
+// POST /api/admin/posts - Lưu đúng 1 bài viết (post) hoặc mảng bài viết (posts) lên Supabase
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { posts } = body;
+    const { post, posts } = body;
+
+    if (post && typeof post === "object") {
+      await saveSinglePostFromAdmin(post);
+      return NextResponse.json({
+        success: true,
+        message: "Đã lưu bài viết lên Supabase thành công",
+      });
+    }
 
     if (!Array.isArray(posts)) {
       return NextResponse.json(
-        { success: false, error: "Dữ liệu posts gửi lên phải là một danh sách (mảng) hợp lệ" },
+        { success: false, error: "Dữ liệu gửi lên phải chứa 'post' hoặc danh sách 'posts' hợp lệ" },
         { status: 400 }
       );
     }
@@ -36,9 +47,9 @@ export async function POST(req: Request) {
       total: result.total,
     });
   } catch (error: any) {
-    console.error("[API /api/admin/posts POST] Lỗi ghi file:", error);
+    console.error("[API /api/admin/posts POST] Lỗi lưu bài viết:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Lỗi khi ghi dữ liệu bài viết vào đĩa" },
+      { success: false, error: error.message || "Lỗi khi lưu dữ liệu bài viết" },
       { status: 500 }
     );
   }

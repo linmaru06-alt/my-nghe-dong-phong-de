@@ -54,6 +54,27 @@ async function syncPostsToBackend(posts: Post[]): Promise<boolean> {
   }
 }
 
+async function syncSinglePostToBackend(post: Post): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  try {
+    const res = await fetch("/api/admin/posts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ post }),
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      console.error("[usePosts] API lưu bài viết trả về lỗi:", res.status, errJson);
+      return false;
+    }
+    const json = await res.json().catch(() => ({}));
+    return Boolean(json.success);
+  } catch (err) {
+    console.error("[usePosts] Không thể kết nối API lưu bài viết:", err);
+    return false;
+  }
+}
+
 function normalizeTitle(t: string): string {
   return t
     .toLowerCase()
@@ -119,76 +140,41 @@ function deduplicatePostsList(list: Post[]): Post[] {
 }
 
 export const usePostsStore = create<PostsState>((set, get) => ({
-  posts: initialPosts as Post[],
+  posts: [],
   isLoaded: false,
 
   loadPosts: async () => {
     if (typeof window === "undefined") return;
 
-    // Đọc bản lưu cục bộ trước để giao diện không bị giật
-    let currentLocal: Post[] = [];
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        currentLocal = JSON.parse(stored);
-        if (Array.isArray(currentLocal) && currentLocal.length > 0) {
-          const dedupedLocal = deduplicatePostsList(currentLocal);
-          set({ posts: dedupedLocal, isLoaded: true });
-        }
-      }
-    } catch {}
-
+    // 1. Luôn lấy dữ liệu thật từ Server (Supabase là nguồn dữ liệu duy nhất)
     try {
       const res = await fetch("/api/admin/posts", { cache: "no-store" });
       if (res.ok) {
         const json = await res.json();
-        if (json.success && Array.isArray(json.data) && json.data.length > 0) {
+        if (json.success && Array.isArray(json.data)) {
           const serverPosts: Post[] = json.data;
-
-          // HỢP NHẤT THÔNG MINH (Smart Reconciliation):
-          // Không xóa bài mới tạo ở Local mà Server chưa kịp lưu, đồng thời khử trùng lặp triệt để
-          const serverIds = new Set(serverPosts.map((p) => p.id));
-          const serverSlugs = new Set(serverPosts.map((p) => p.slug.toLowerCase()));
-          const serverThumbnails = new Set(
-            serverPosts
-              .map((p) => p.thumbnail)
-              .filter((t) => t && !t.includes("placeholder") && !t.includes("googleusercontent"))
-          );
-
-          const unsavedLocalPosts = currentLocal.filter((p) => {
-            if (serverIds.has(p.id)) return false;
-            if (serverSlugs.has(p.slug.toLowerCase())) return false;
-            if (p.thumbnail && serverThumbnails.has(p.thumbnail)) return false;
-            for (const sp of serverPosts) {
-              if (isTitleDuplicate(p.title, sp.title)) return false;
-            }
-            return true;
-          });
-
-          // Gộp và khử trùng lặp toàn diện
-          const mergedPosts = deduplicatePostsList([...unsavedLocalPosts, ...serverPosts]);
-
-          // Lưu kết quả hợp nhất an toàn
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(mergedPosts));
-          set({ posts: mergedPosts, isLoaded: true });
-
-          // Nếu phát hiện có bài viết ở Local mà Server chưa có, tự động kích hoạt đồng bộ lên Server
-          if (unsavedLocalPosts.length > 0) {
-            console.log(`[usePosts] Tự động đồng bộ ${unsavedLocalPosts.length} bài viết mới từ máy cục bộ lên Server...`);
-            syncPostsToBackend(mergedPosts);
-          }
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(serverPosts));
+          set({ posts: serverPosts, isLoaded: true });
           return;
         }
       }
     } catch (e) {
-      console.warn("[usePosts] Không kết nối được API, tiếp tục dùng dữ liệu cục bộ:", e);
+      console.warn("[usePosts] Không kết nối được API máy chủ, dùng dữ liệu dự phòng:", e);
     }
 
-    // Fallback nếu không kết nối được server
-    if (currentLocal.length === 0) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(initialPosts));
-      set({ posts: initialPosts as Post[], isLoaded: true });
-    }
+    // 2. Chỉ fallback sang localStorage / initialPosts khi KẾT NỐI server thất bại
+    try {
+      const stored = localStorage.getItem(STORAGE_KEY);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          set({ posts: parsed, isLoaded: true });
+          return;
+        }
+      }
+    } catch {}
+
+    set({ posts: initialPosts as Post[], isLoaded: true });
   },
 
   getPostBySlug: (slug: string) => {
@@ -200,6 +186,9 @@ export const usePostsStore = create<PostsState>((set, get) => ({
   },
 
   savePost: async (post: Post) => {
+    const isSynced = await syncSinglePostToBackend(post);
+    if (!isSynced) return false;
+
     const list = [...get().posts];
     const index = list.findIndex((p) => p.id === post.id);
 
@@ -214,9 +203,7 @@ export const usePostsStore = create<PostsState>((set, get) => ({
       localStorage.setItem(STORAGE_KEY + "_timestamp", Date.now().toString());
     }
     set({ posts: list });
-
-    const isSynced = await syncPostsToBackend(list);
-    return isSynced;
+    return true;
   },
 
   addPost: async (post: Post) => {
@@ -232,31 +219,35 @@ export const usePostsStore = create<PostsState>((set, get) => ({
   },
 
   deletePost: async (id: string) => {
+    try {
+      const res = await fetch(`/api/admin/posts?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        return false;
+      }
+      const json = await res.json().catch(() => ({}));
+      if (!json.success) {
+        return false;
+      }
+    } catch (e) {
+      console.error("[usePosts] Lỗi khi xóa bài viết:", e);
+      return false;
+    }
+
     const list = get().posts.filter((p) => p.id !== id);
     if (typeof window !== "undefined") {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
       localStorage.setItem(STORAGE_KEY + "_timestamp", Date.now().toString());
     }
     set({ posts: list });
-
-    // Gọi endpoint DELETE chính xác cho bài viết này
-    try {
-      await fetch(`/api/admin/posts?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-    } catch {}
-
-    return await syncPostsToBackend(list);
+    return true;
   },
 
   toggleFeatured: async (id: string) => {
-    const list = get().posts.map((p) =>
-      p.id === id ? { ...p, featured: !p.featured } : p
-    );
-    if (typeof window !== "undefined") {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-      localStorage.setItem(STORAGE_KEY + "_timestamp", Date.now().toString());
-    }
-    set({ posts: list });
-    return await syncPostsToBackend(list);
+    const existing = get().getPostById(id);
+    if (!existing) return false;
+    return await get().savePost({ ...existing, featured: !existing.featured });
   },
 
   resetToDefault: async () => {

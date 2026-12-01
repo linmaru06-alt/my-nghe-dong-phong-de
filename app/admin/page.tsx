@@ -17,8 +17,13 @@ import { usePostsStore } from "@/lib/usePosts";
 import { formatPrice } from "@/lib/formatPrice";
 
 export default function AdminDashboardPage() {
-  const { products } = useProductsStore();
-  const { posts } = usePostsStore();
+  const { products, loadProducts } = useProductsStore();
+  const { posts, loadPosts } = usePostsStore();
+
+  React.useEffect(() => {
+    loadProducts();
+    loadPosts();
+  }, [loadProducts, loadPosts]);
 
   const totalProducts = products.length;
   const publishedProducts = products.filter((p) => p.status === "published").length;

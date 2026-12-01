@@ -65,7 +65,8 @@ export async function getAllPosts(): Promise<Post[]> {
     return memoryPostsCache.data;
   }
 
-  // 1. Đọc trực tiếp từ Supabase Database nếu có cấu hình
+  // 1. Supabase là nguồn dữ liệu chính duy nhất.
+  // Chỉ fallback sang data/posts.json khi KẾT NỐI/TRUY VẤN Supabase gặp lỗi (không fallback khi bảng trống 0 dòng).
   if (isSupabaseConfigured) {
     try {
       const { data, error } = await supabase
@@ -73,7 +74,7 @@ export async function getAllPosts(): Promise<Post[]> {
         .select("*")
         .order("created_at", { ascending: false });
 
-      if (!error && Array.isArray(data) && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         const mapped: Post[] = data.map((item: any) => ({
           id: item.id,
           slug: item.slug,
@@ -92,41 +93,20 @@ export async function getAllPosts(): Promise<Post[]> {
         memoryPostsCache = { data: mapped, timestamp: Date.now() };
         return mapped;
       }
-    } catch (err: any) {
-      console.warn("[Posts Server Layer] Lỗi đọc Supabase:", err.message);
-    }
-  }
 
-  // 2. Thử đọc từ Cloudinary đám mây nếu có CLOUD_NAME
-  if (CLOUD_NAME) {
-    try {
-      const cloudUrl = `https://res.cloudinary.com/${CLOUD_NAME}/raw/upload/dongphong_data/posts.json?t=${Date.now()}`;
-      const res = await fetch(cloudUrl, { cache: "no-store" });
-      if (res.ok) {
-        const cloudPosts = await res.json();
-        if (Array.isArray(cloudPosts) && cloudPosts.length > 0) {
-          memoryPostsCache = { data: cloudPosts, timestamp: Date.now() };
-          return cloudPosts;
-        }
+      if (error) {
+        console.warn("[Posts Server Layer] Lỗi truy vấn Supabase, dùng data/posts.json dự phòng:", error.message);
       }
-    } catch {}
+    } catch (err: any) {
+      console.warn("[Posts Server Layer] Lỗi kết nối Supabase, dùng data/posts.json dự phòng:", err.message);
+    }
   }
 
-  // 2. Thử đọc từ /tmp (nếu đang chạy trên Vercel và đã được ghi tạm)
-  try {
-    const tmpContent = await fs.readFile(TMP_POSTS_FILE, "utf-8");
-    const posts: Post[] = JSON.parse(tmpContent);
-    if (Array.isArray(posts) && posts.length > 0) {
-      memoryPostsCache = { data: posts, timestamp: Date.now() };
-      return posts;
-    }
-  } catch {}
-
-  // 3. Đọc trực tiếp từ file data/posts.json
+  // 2. Fallback dự phòng khi không cấu hình hoặc mất kết nối Supabase: đọc từ data/posts.json
   try {
     const fileContent = await fs.readFile(POSTS_FILE, "utf-8");
     const posts: Post[] = JSON.parse(fileContent);
-    if (Array.isArray(posts) && posts.length > 0) {
+    if (Array.isArray(posts)) {
       memoryPostsCache = { data: posts, timestamp: Date.now() };
       return posts;
     }
@@ -250,118 +230,138 @@ async function upsertPostsToSupabase(posts: Post[]): Promise<void> {
   }
 }
 
+function revalidateBlogPaths(slug?: string) {
+  try {
+    revalidatePath("/");
+    revalidatePath("/bai-viet");
+    revalidatePath("/bai-viet/[slug]", "page");
+    if (slug) {
+      revalidatePath(`/bai-viet/${slug}`);
+    }
+    revalidatePath("/admin/bai-viet");
+    revalidatePath("/admin");
+  } catch (err) {
+    console.warn("[Posts Server Layer] Không thể revalidate path:", err);
+  }
+}
+
 /**
- * Lưu một bài viết mới thẳng lên Supabase (không ghi vào data/posts.json) và làm mới cache Blog.
- * Dùng chung cơ chế lưu Supabase với trang Admin.
+ * INSERT đúng 1 bài viết mới vào Supabase (không đọc/ghi lại các bài khác, không ghi vào data/posts.json).
  */
-export async function saveSinglePostToSupabase(post: Post): Promise<void> {
+export async function insertSinglePostToSupabase(post: Post): Promise<void> {
   memoryPostsCache = null;
 
   if (!isSupabaseConfigured) {
     throw new Error("Chưa cấu hình Supabase (NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY).");
   }
 
-  await upsertPostsToSupabase([post]);
+  const row = mapPostToSupabaseRow(post);
+  const { error: supaErr } = await supabaseAdmin.from("posts").insert([row]);
 
-  try {
-    revalidatePath("/");
-    revalidatePath("/bai-viet");
-    revalidatePath("/bai-viet/[slug]", "page");
-    revalidatePath(`/bai-viet/${post.slug}`);
-    revalidatePath("/admin/bai-viet");
-  } catch (err) {
-    console.warn("[Posts Server Layer] Không thể revalidate path:", err);
+  if (supaErr) {
+    if (
+      supaErr.code === "PGRST204" ||
+      (supaErr.message &&
+        (supaErr.message.includes("published_at") ||
+          supaErr.message.includes("related_products") ||
+          supaErr.message.includes("column")))
+    ) {
+      const fallbackRow = {
+        id: post.id,
+        title: post.title,
+        slug: post.slug,
+        excerpt: post.excerpt || null,
+        content: post.content || "",
+        thumbnail: post.thumbnail || null,
+        category: post.category,
+        read_time: post.readingTime || 5,
+        status: post.status || "published",
+      };
+      const { error: fbErr } = await supabaseAdmin.from("posts").insert([fallbackRow]);
+      if (fbErr) {
+        throw new Error(`Lỗi INSERT bài viết vào Supabase: ${fbErr.message}`);
+      }
+    } else {
+      throw new Error(`Lỗi INSERT bài viết vào Supabase: ${supaErr.message}`);
+    }
   }
+
+  revalidateBlogPaths(post.slug);
 }
 
 /**
- * Lưu danh sách bài viết vào Supabase + Cloudinary + data/posts.json (hoặc /tmp trên Vercel) và xóa cache trang công khai
+ * Lưu/cập nhật đúng 1 bài viết từ trang Admin lên Supabase (không động vào các bài khác hoặc data/posts.json).
+ */
+export async function saveSinglePostFromAdmin(post: Post): Promise<void> {
+  memoryPostsCache = null;
+
+  if (isSupabaseConfigured) {
+    await upsertPostsToSupabase([post]);
+  } else {
+    const existing = await getAllPosts();
+    const idx = existing.findIndex((p) => p.id === post.id);
+    const next = [...existing];
+    if (idx >= 0) next[idx] = post;
+    else next.unshift(post);
+    await fs.writeFile(POSTS_FILE, JSON.stringify(next, null, 2), "utf-8");
+  }
+
+  revalidateBlogPaths(post.slug);
+}
+
+/**
+ * Lưu danh sách bài viết lên Supabase (chỉ lưu local JSON khi chưa cấu hình Supabase) và làm mới cache Blog.
  */
 export async function savePosts(posts: Post[]): Promise<{ success: boolean; total: number }> {
   memoryPostsCache = null;
 
-  // 1. Đồng bộ lên Supabase Database (Ưu tiên cao nhất)
   if (isSupabaseConfigured) {
     await upsertPostsToSupabase(posts);
-  }
-
-  // 2. Nếu có Cloudinary, đồng bộ thẳng lên Cloudinary Raw Storage đám mây
-  if (isCloudinaryConfigured) {
+  } else {
     try {
-      const base64Data = `data:application/json;base64,${Buffer.from(JSON.stringify(posts, null, 2)).toString("base64")}`;
-      await cloudinary.uploader.upload(base64Data, {
-        resource_type: "raw",
-        public_id: "dongphong_data/posts.json",
-        overwrite: true,
-        invalidate: true,
-      });
-      console.log("[Posts Server Layer] Đã lưu và đồng bộ posts.json lên Cloudinary Raw Storage thành công");
-    } catch (cloudErr: any) {
-      console.warn("[Posts Server Layer] Lỗi tải posts.json lên Cloudinary:", cloudErr.message);
+      const dataDir = path.dirname(POSTS_FILE);
+      await fs.mkdir(dataDir, { recursive: true });
+      await fs.writeFile(POSTS_FILE, JSON.stringify(posts, null, 2), "utf-8");
+    } catch (err: any) {
+      console.warn("[Posts Server Layer] Không thể ghi data/posts.json:", err.message);
     }
   }
 
-  // 2. Thử lưu vào data/posts.json trên đĩa cục bộ (Localhost)
-  try {
-    const dataDir = path.dirname(POSTS_FILE);
-    await fs.mkdir(dataDir, { recursive: true });
-    await fs.writeFile(POSTS_FILE, JSON.stringify(posts, null, 2), "utf-8");
-  } catch (err: any) {
-    // 3. Nếu đĩa read-only trên Vercel, lưu tạm vào thư mục /tmp
-    console.warn("[Posts Server Layer] Ổ đĩa Read-Only (Vercel), lưu vào /tmp:", err.message);
-    try {
-      await fs.writeFile(TMP_POSTS_FILE, JSON.stringify(posts, null, 2), "utf-8");
-    } catch {}
-  }
-
-  // Kích hoạt on-demand revalidation để Next.js cập nhật trang chủ và trang bài viết ngay lập tức
-  try {
-    revalidatePath("/");
-    revalidatePath("/bai-viet");
-    revalidatePath("/bai-viet/[slug]", "page");
-  } catch (err) {
-    console.warn("[Posts Server Layer] Không thể revalidate path:", err);
-  }
-
+  revalidateBlogPaths();
   return { success: true, total: posts.length };
 }
 
 /**
- * Xóa một bài viết cụ thể theo ID trên toàn bộ các tầng lưu trữ (Supabase, File, Memory)
+ * Xóa hẳn một bài viết khỏi Supabase theo ID (và xóa cache /tmp nếu có).
  */
 export async function deletePostById(id: string): Promise<{ success: boolean }> {
   memoryPostsCache = null;
 
-  // 1. Xóa trong Supabase Database
   if (isSupabaseConfigured) {
     try {
-      const { error } = await supabaseAdmin.from("posts").delete().eq("id", id);
-      if (error) {
-        console.warn("[Posts Server Layer] Lỗi xóa Supabase:", error.message);
-      }
-    } catch (err: any) {
-      console.warn("[Posts Server Layer] Ngoại lệ khi xóa Supabase:", err.message);
+      await supabaseAdmin.from("product_posts").delete().eq("post_id", id);
+    } catch {}
+
+    const { error } = await supabaseAdmin.from("posts").delete().eq("id", id);
+    if (error) {
+      console.error("[Posts Server Layer] Lỗi xóa bài viết trên Supabase:", error.message);
+      throw new Error(`Không thể xóa bài viết khỏi Supabase: ${error.message}`);
     }
+    console.log(`[Posts Server Layer] ✅ Đã xóa hẳn bài viết #${id} khỏi Supabase`);
+  } else {
+    try {
+      const all = await getAllPosts();
+      const filtered = all.filter((p) => p.id !== id);
+      await fs.writeFile(POSTS_FILE, JSON.stringify(filtered, null, 2), "utf-8");
+    } catch {}
   }
 
-  // 2. Cập nhật lại file JSON cục bộ / /tmp
+  // Xóa file cache /tmp cũ nếu tồn tại để không còn giữ bản cũ
   try {
-    const all = await getAllPosts();
-    const filtered = all.filter((p) => p.id !== id);
-    try {
-      await fs.writeFile(POSTS_FILE, JSON.stringify(filtered, null, 2), "utf-8");
-    } catch {
-      await fs.writeFile(TMP_POSTS_FILE, JSON.stringify(filtered, null, 2), "utf-8");
-    }
+    await fs.unlink(TMP_POSTS_FILE);
   } catch {}
 
-  // 3. Revalidate các trang công khai
-  try {
-    revalidatePath("/");
-    revalidatePath("/bai-viet");
-    revalidatePath("/bai-viet/[slug]", "page");
-  } catch {}
-
+  revalidateBlogPaths();
   return { success: true };
 }
 

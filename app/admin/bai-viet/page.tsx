@@ -169,9 +169,14 @@ export default function AdminPostsPage() {
     });
   }, [posts, selectedCategory, search]);
 
-  const handleDelete = (id: string, title: string) => {
+  const handleDelete = async (id: string, title: string) => {
     if (confirm(`Bạn có chắc chắn muốn xóa bài viết "${title}"?`)) {
-      deletePost(id);
+      const ok = await deletePost(id);
+      if (ok) {
+        toast.success(`Đã xóa bài viết "${title}" khỏi Supabase`);
+      } else {
+        toast.error("Xóa bài viết thất bại", "Vui lòng thử lại hoặc kiểm tra kết nối Supabase.");
+      }
     }
   };
 

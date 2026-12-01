@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAllProducts, type Product } from "@/lib/server/products";
-import { getAllPosts, saveSinglePostToSupabase, type Post } from "@/lib/server/posts";
+import { insertSinglePostToSupabase, type Post } from "@/lib/server/posts";
+import { supabaseAdmin } from "@/lib/supabase";
 import { slugify } from "@/lib/slugify";
 import { getSiteUrl } from "@/lib/site";
 
@@ -126,15 +127,26 @@ export async function POST(request: NextRequest) {
     // 4. Định dạng nội dung bài viết sang HTML chuẩn
     const formattedContent = convertContentToArticleHtml(content);
 
-    // 5. Tạo slug không dấu và chống trùng lặp
+    // 5. Tạo slug không dấu và kiểm tra trùng lặp trực tiếp trên Supabase (không đọc data/posts.json hay cache)
     let baseSlug = slugify(title);
     if (!baseSlug) {
       baseSlug = "bai-viet-" + Date.now();
     }
+    const { data: existingSlugs, error: slugErr } = await supabaseAdmin
+      .from("posts")
+      .select("slug")
+      .like("slug", `${baseSlug}%`);
+
+    if (slugErr) {
+      throw new Error(`Lỗi kiểm tra trùng slug trên Supabase: ${slugErr.message}`);
+    }
+
+    const slugSet = new Set(
+      (existingSlugs || []).map((row: any) => String(row.slug || "").toLowerCase())
+    );
     let postSlug = baseSlug;
     let counter = 1;
-    const allPosts = await getAllPosts();
-    while (allPosts.some((p) => p.slug.toLowerCase() === postSlug.toLowerCase())) {
+    while (slugSet.has(postSlug.toLowerCase())) {
       counter++;
       postSlug = `${baseSlug}-${counter}`;
     }
@@ -173,9 +185,9 @@ export async function POST(request: NextRequest) {
       readingTime,
     };
 
-    // 10. Ghi thẳng vào Supabase (bảng posts) qua hàm lưu bài dùng chung với Admin,
-    // không ghi vào data/posts.json và tự động làm mới cache Blog
-    await saveSinglePostToSupabase(newPost);
+    // 10. Chỉ INSERT đúng 1 dòng bài mới vào Supabase (bảng posts),
+    // tuyệt đối không đọc hay ghi lại các bài khác, không ghi vào data/posts.json
+    await insertSinglePostToSupabase(newPost);
 
     // 11. Trả về kết quả
     const baseUrl = getSiteUrl();

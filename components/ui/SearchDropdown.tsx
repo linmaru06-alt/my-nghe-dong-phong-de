@@ -54,10 +54,11 @@ export function SearchDropdown({ isOpen, onClose }: SearchDropdownProps) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const { products } = useProductsStore();
-  const { posts } = usePostsStore();
+  const { posts, loadPosts } = usePostsStore();
 
   useEffect(() => {
     if (isOpen) {
+      loadPosts();
       setTimeout(() => inputRef.current?.focus(), 50);
       document.body.style.overflow = "hidden";
     } else {
@@ -67,7 +68,7 @@ export function SearchDropdown({ isOpen, onClose }: SearchDropdownProps) {
     return () => {
       document.body.style.overflow = "";
     };
-  }, [isOpen]);
+  }, [isOpen, loadPosts]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

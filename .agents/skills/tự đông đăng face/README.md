@@ -4,7 +4,17 @@ Trình bày theo form skill trong repo `linmaru06-alt/my-nghe-dong-phong-de` (th
 
 5 skill marketing đã cài ngày 13/11 từ bộ coreyhaines31/marketingskills; 2 brief chuyên gia từ bộ agency-agents (dạng brief, chưa cài thành skill).
 
+## Kiến Trúc AI Agent Vận Hành
+
+Hệ thống làm video & xuất bản lên Facebook Page vận hành theo mô hình **Multi-Tool AI Agent** với **Muse** làm bộ não lõi điều phối toàn bộ quy trình 7 bước:
+
+* **Lõi điều phối trung tâm (Core AI Agent):** **Muse** — chịu trách nhiệm lên ý tưởng 6 khung, chấm điểm chủ đề, viết kịch bản SOURCE (hook 5s + voiceover 5 phần), viết caption chuẩn chuyển đổi và gửi thẻ duyệt lúc `23:00`.
+* **Công cụ sản xuất Media (Video & Voice):** Kết hợp **Google Flow / Veo 3.1 Lite** (dựng video AI dọc 9:16 kèm phụ đề karaoke) và **Google Drive** (kho lưu trữ clip sản phẩm thô khung `20:00`).
+* **Cổng kiểm duyệt & Xuất bản (Human-in-the-loop & Connector):** Maru duyệt 1 lần/bài trên thẻ duyệt, sau đó Connector **`facebook_cli`** tự động hẹn giờ và đẩy bài lên Page **Mỹ Nghệ Đông Phong**.
+
 ## Quy trình 7 bước (để đọc cột Bước của từng skill)
+
+![Sơ đồ Workflow Làm Video & Đăng Facebook](./workflow-tu-dong-dang-face.png)
 
 | Bước | Việc |
 |---|---|
